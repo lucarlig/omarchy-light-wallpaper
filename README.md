@@ -1,5 +1,7 @@
 # Light Wallpaper
 
+[![CI](https://github.com/lucarlig/omarchy-light-wallpaper/actions/workflows/ci.yml/badge.svg)](https://github.com/lucarlig/omarchy-light-wallpaper/actions/workflows/ci.yml)
+
 Omarchy's wallpaper, without the memory. It looks and works the same: the slanted
 reveal, theme switches, video wallpapers and double-clicks on the desktop.
 
@@ -32,8 +34,7 @@ save less there.
 
 ## Setup
 
-Needs Omarchy with its shell (made from version 4.6.3-1), Rust (`omarchy pkg add rust`) and a
-C++ compiler (`omarchy pkg add base-devel`).
+Needs Omarchy with its shell (made from version 4.6.3-1).
 
 ```bash
 git clone https://github.com/lucarlig/omarchy-light-wallpaper ~/.config/omarchy/plugins/io.github.lucarlig.light-wallpaper
@@ -41,6 +42,20 @@ cd ~/.config/omarchy/plugins/io.github.lucarlig.light-wallpaper
 ./install.sh
 omarchy restart shell
 ```
+
+GitHub builds the module from the source of each version, for x86_64 and ARM computers
+([releases](https://github.com/lucarlig/omarchy-light-wallpaper/releases)). The installer checks
+the download against the release's checksums. To see for yourself which commit a file was built
+from:
+
+```bash
+gh attestation verify module/liblight_wallpaper.so --repo lucarlig/omarchy-light-wallpaper
+```
+
+To build it on your computer instead, run `./install.sh --build`. That needs Rust and a C++ compiler
+(`omarchy pkg add rust base-devel`).
+
+To update, run `git pull && ./install.sh && omarchy restart shell`.
 
 The plugin takes the place of `omarchy.background`. To go back:
 
@@ -87,8 +102,12 @@ To build the module alone:
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo deny check
 omarchy plugin validate "$PWD"
 ```
+
+GitHub runs the same checks on every push. To release, set the version in `manifest.json` and
+`Cargo.toml`, then push the tag `v` and that version: GitHub builds the files and publishes them.
 
 ## License
 

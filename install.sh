@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Builds the painter and lets the plugin draw the wallpaper. Run it again after an
+# Downloads the painter and lets the plugin draw the wallpaper. Run it again after an
 # update. It never calls sudo.
 #
-#   ./install.sh              build, install, enable
+#   ./install.sh              download, install, enable
+#   ./install.sh --build      the same, but build the painter here, with Rust and C++
 #   ./install.sh --uninstall  give the wallpaper back to Omarchy
 set -euo pipefail
 
@@ -19,6 +20,21 @@ has_plugin() {
   omarchy plugin list --json | jq -e --arg id "$id" "any(.[]; .id == \$id $1)" >/dev/null
 }
 
+# The painter that GitHub built from the source of this version.
+download() {
+  local version
+  version=$(jq -r .version "$here/manifest.json")
+  files=$(mktemp -d)
+  trap 'rm -rf -- "$files"' EXIT
+  curl -fsSL --fail-early --proto '=https' --output-dir "$files" --remote-name-all \
+    "https://github.com/lucarlig/omarchy-light-wallpaper/releases/download/v$version/{light-wallpaper-$(uname -m).so,SHA256SUMS}" ||
+    fail "cannot download version $version for $(uname -m). To build it here instead: ./install.sh --build"
+  (cd "$files" && sha256sum --check --strict --quiet --ignore-missing SHA256SUMS) || fail "the download is damaged"
+  install -Dm755 "$files/light-wallpaper-$(uname -m).so" "$here/module/liblight_wallpaper.so.new"
+  mv -- "$here/module/liblight_wallpaper.so.new" "$here/module/liblight_wallpaper.so"
+  install -m644 "$here/qt/qmldir" "$here/module/qmldir"
+}
+
 [[ ${here##*/} == "$id" ]] || fail "clone the repository into ~/.config/omarchy/plugins/$id"
 
 case "${1:-}" in
@@ -29,18 +45,20 @@ case "${1:-}" in
     echo "To delete the plugin: omarchy plugin remove $id"
     exit 0
     ;;
-  "") ;;
+  "" | --build) ;;
   *) fail "unknown option: $1" ;;
 esac
 
-command -v cargo >/dev/null || fail "Rust is missing. Install it with: omarchy pkg add rust"
-for tool in g++ pkg-config; do
-  command -v "$tool" >/dev/null || fail "$tool is missing. Install it with: omarchy pkg add base-devel"
-done
-
-# Built outside the plugin folder: the shell reloads the plugin whenever a file
-# in here changes.
-CARGO_TARGET_DIR="$cache/target" "$here/build.sh" "$here/module"
+if [[ -z ${1:-} ]]; then
+  download
+else
+  for tool in cargo g++ pkg-config; do
+    command -v "$tool" >/dev/null || fail "$tool is missing. Install it with: omarchy pkg add rust base-devel"
+  done
+  # Built outside the plugin folder: the shell reloads the plugin whenever a file
+  # in here changes.
+  CARGO_TARGET_DIR="$cache/target" "$here/build.sh" "$here/module"
+fi
 # From before 0.2.0, when the painter was a program of its own.
 rm -f -- "$here/bin/light-wallpaper"
 [[ ! -d $here/bin ]] || rmdir --ignore-fail-on-non-empty -- "$here/bin"
