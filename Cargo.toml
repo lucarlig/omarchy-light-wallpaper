@@ -18,6 +18,14 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pixels go through many number types, and all of them are small.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+
 [profile.release]
 codegen-units = 1
 lto = "fat"

@@ -79,8 +79,8 @@ pub fn size_of(file: &mut File) -> io::Result<Size> {
     file.seek(SeekFrom::Start(pixels))?;
     let mut trailer = [0; TRAILER];
     file.read_exact(&mut trailer)?;
-    let [a, b, c, d, e, f, g, h] = trailer;
-    let size = (u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]));
+    let ([width, height], _) = trailer.as_chunks::<4>() else { return Err(bad()) };
+    let size = (u32::from_le_bytes(*width), u32::from_le_bytes(*height));
     let is_whole = u64::from(size.0) * u64::from(size.1) * 4 == pixels;
     if is_whole && pixels > 0 && i32::try_from(pixels).is_ok() { Ok(size) } else { Err(bad()) }
 }
@@ -121,7 +121,7 @@ mod tests {
         }
     }
 
-    fn rendered(picture: DynamicImage, screen: Size) -> (Vec<u8>, Size) {
+    fn rendered(picture: &DynamicImage, screen: Size) -> (Vec<u8>, Size) {
         let name =
             format!("light-wallpaper-test-{}-{:?}.png", std::process::id(), std::thread::current().id());
         let path = std::env::temp_dir().join(name);
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn pixels_are_blue_green_red() {
         let picture = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50]));
-        let (bytes, size) = rendered(picture.into(), (4, 2));
+        let (bytes, size) = rendered(&picture.into(), (4, 2));
         assert_eq!(size, (4, 2));
         assert_eq!(bytes, [50, 100, 200, 255].repeat(8));
     }
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn what_shines_through_is_black() {
         let picture = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 0]));
-        assert_eq!(rendered(picture.into(), (4, 4)).0, [0, 0, 0, 255].repeat(16));
+        assert_eq!(rendered(&picture.into(), (4, 4)).0, [0, 0, 0, 255].repeat(16));
     }
 
     #[test]
@@ -160,7 +160,7 @@ mod tests {
             1 => image::Rgb([0, 255, 0]),
             _ => image::Rgb([255, 0, 0]),
         });
-        let (bytes, size) = rendered(picture.into(), (10, 10));
+        let (bytes, size) = rendered(&picture.into(), (10, 10));
         assert_eq!(size, (10, 10));
         let middle = (5 * 10 + 5) * 4;
         assert_eq!(bytes[middle..middle + 4], [0, 255, 0, 255]);

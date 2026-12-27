@@ -112,12 +112,13 @@ mod tests {
     const SIZE: Size = (300, 200);
 
     fn picture() -> File {
-        file((0..SIZE.0 * SIZE.1).flat_map(|at| [at as u8, (at >> 8) as u8, 77, 255]).collect())
+        let pixels = (0..SIZE.0 * SIZE.1).flat_map(|at| [at as u8, (at >> 8) as u8, 77, 255]);
+        file(&pixels.collect::<Vec<u8>>())
     }
 
-    fn file(bytes: Vec<u8>) -> File {
+    fn file(bytes: &[u8]) -> File {
         let file = File::from(memfd_create("test", MemfdFlags::CLOEXEC).unwrap());
-        file.write_all_at(&bytes, 0).unwrap();
+        file.write_all_at(bytes, 0).unwrap();
         file
     }
 
@@ -154,7 +155,7 @@ mod tests {
             cut.open(time, &picture, &sheet).unwrap();
         }
         assert!(pixels(&sheet) == pixels(&picture));
-        assert!(cut.open(1.0, &picture, &sheet).unwrap().is_empty());
+        assert_eq!(cut.open(1.0, &picture, &sheet).unwrap(), []);
     }
 
     #[test]
@@ -179,7 +180,7 @@ mod tests {
 
     #[test]
     fn it_leans_and_keeps_to_the_middle() {
-        let picture = file(vec![255; (SIZE.0 * SIZE.1 * 4) as usize]);
+        let picture = file(&vec![255; (SIZE.0 * SIZE.1 * 4) as usize]);
         let sheet = sheet();
         Cut::new(SIZE).open(0.05, &picture, &sheet).unwrap();
         let pixels = pixels(&sheet);
@@ -196,7 +197,7 @@ mod tests {
     fn tiny_pictures_work_too() {
         for size in [(1, 1), (1, 40), (40, 1), (3, 2)] {
             let expected = vec![9; (size.0 * size.1 * 4) as usize];
-            let picture = file(expected.clone());
+            let picture = file(&expected);
             let sheet = File::from(memfd_create("test", MemfdFlags::CLOEXEC).unwrap());
             sheet.set_len(expected.len() as u64).unwrap();
             let mut cut = Cut::new(size);

@@ -42,6 +42,7 @@ const NAMESPACE: &str = "omarchy-background";
 /// Scales are counted in parts of this.
 const WHOLE: u32 = 120;
 
+#[expect(clippy::struct_field_names, reason = "the name that Wayland has for it")]
 struct Surface {
     surface: wl_surface::WlSurface,
     layer: ZwlrLayerSurfaceV1,
@@ -336,7 +337,7 @@ impl State {
         // Screens of the same size share the pixels.
         let mut drawn: HashMap<Size, Pixels> = HashMap::new();
         if self.prepared.as_ref().is_some_and(|(prepared, _)| *prepared == path) {
-            drawn = self.prepared.take().map(|(_, pictures)| pictures).unwrap_or_default();
+            drawn = self.prepared.take().map_or_else(HashMap::new, |(_, pictures)| pictures);
         }
         let mut moving = Vec::new();
         for (name, screen) in &mut self.screens {
