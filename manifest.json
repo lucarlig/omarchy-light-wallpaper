@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.lucarlig.light-wallpaper",
+  "name": "Light Wallpaper",
+  "version": "0.1.0",
+  "author": "lucarlig",
+  "license": "MIT",
+  "homepage": "https://github.com/lucarlig/omarchy-light-wallpaper",
+  "description": "Omarchy's wallpaper with a small Rust program behind it, so a still picture no longer holds hundreds of megabytes of graphics memory.",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Background.qml"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.background"
+  }
+}

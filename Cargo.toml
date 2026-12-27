@@ -1,0 +1,22 @@
+[package]
+name = "light-wallpaper"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Draws a still wallpaper once and then keeps almost nothing in memory"
+publish = false
+
+[dependencies]
+fast_image_resize = "5"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "std"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 2
+panic = "abort"
+strip = true
