@@ -273,11 +273,11 @@ Item {
   }
 
   function lockStillSize(path, screen) {
-    var native = nativeSizes[path]
-    if (!path || !screen || native === undefined) return Qt.size(0, 0)
+    var full = nativeSizes[path]
+    if (!path || !screen || full === undefined) return Qt.size(0, 0)
     var width = Math.ceil(screen.width / 4)
     var height = Math.ceil(screen.height / 4)
-    if (native.width > 0 && (native.width < width || native.height < height)) return Qt.size(native.width, native.height)
+    if (full.width > 0 && (full.width < width || full.height < height)) return Qt.size(full.width, full.height)
     return Qt.size(width, height)
   }
 
@@ -739,9 +739,9 @@ Item {
 
       function decodeSize(path) {
         if (!sized || !path) return Qt.size(0, 0)
-        var native = root.nativeSizes[path]
-        if (native === undefined) return Qt.size(0, 0)
-        if (native.width > 0 && (native.width < decodeWidth || native.height < decodeHeight)) return Qt.size(native.width, native.height)
+        var full = root.nativeSizes[path]
+        if (full === undefined) return Qt.size(0, 0)
+        if (full.width > 0 && (full.width < decodeWidth || full.height < decodeHeight)) return Qt.size(full.width, full.height)
         return Qt.size(decodeWidth, decodeHeight)
       }
 
