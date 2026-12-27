@@ -1,7 +1,4 @@
 //! Turns a wallpaper file into the pixels of one screen.
-//!
-//! This runs in a process of its own that ends right after (`light-wallpaper
-//! render`), so the one that stays never holds a decoder or a decoded picture.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};

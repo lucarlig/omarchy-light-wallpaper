@@ -61,8 +61,9 @@ Item {
   //
   // A Qt window as large as the screen holds several buffers of that size, even
   // for a picture that never changes, and a transition holds many more.
-  // bin/light-wallpaper hands the picture to the compositor once and keeps
-  // nothing, and moves a transition with ordinary memory that it gives back.
+  // The painter hands the picture to the compositor once and keeps nothing, and
+  // moves a transition with ordinary memory that it gives back. It is a thread
+  // of the shell, from a module in Rust.
   // The panels below exist only when it cannot do its job.
 
   // What the desktop should show. The version changes when the file behind the
@@ -92,17 +93,18 @@ Item {
   onReloadVersionChanged: unreadablePath = ""
   onPainterWantedChanged: Qt.callLater(updatePainter)
   onPreparedBackgroundChanged: {
-    if (painter.running) painter.write(preparedBackground ? "prepare " + preparedBackground + "\n" : "forget\n")
+    if (painterRunning) painter.write(preparedBackground ? "prepare " + preparedBackground + "\n" : "forget\n")
   }
 
   function updatePainter() {
-    if (painter.running === painterWanted) return
+    if (painterRunning === painterWanted) return
     if (!painterWanted) drawnKey = ""
-    painter.running = painterWanted
+    if (painter) painter.running = painterWanted
+    if (painterWanted && !painterRunning) painterGone()
   }
 
   function paint() {
-    if (!painter.running || !painterWanted || drawnKey === wantedKey) return
+    if (!painterRunning || !painterWanted || drawnKey === wantedKey) return
     // A transition that still moves ends with this.
     if (painterReveals && !finishingTransition) return
     painterRequest += 1
@@ -113,7 +115,7 @@ Item {
 
   // Whether the painter takes over the transition that was just set up.
   function painterTakesReveal() {
-    if (!painter.running || !painterWanted || needsQt || drawnKey === "") return false
+    if (!painterRunning || !painterWanted || needsQt || drawnKey === "") return false
     painterRequest += 1
     painterRequestKey = ""
     painter.write("reveal " + painterRequest + " " + revealAnimation.duration + " " + incomingBackground + "\n")
@@ -171,14 +173,25 @@ Item {
     else console.warn("light-wallpaper ended " + painterTries + " times; the shell draws the wallpaper itself")
   }
 
-  Process {
-    id: painter
-    command: [decodeURIComponent(String(Qt.resolvedUrl("bin/light-wallpaper")).replace(/^file:\/\//, ""))]
-    // The painter ends when this closes, so it cannot outlive the shell.
-    stdinEnabled: true
-    stdout: SplitParser { onRead: function(line) { root.painterSaid(line) } }
-    stderr: SplitParser { onRead: function(line) { console.warn(line) } }
-    onRunningChanged: running ? root.paint() : root.painterGone()
+  // Without the module, or with one that does not fit this version of Qt, the
+  // panels draw everything.
+  property var painter: null
+  readonly property bool painterRunning: painter !== null && painter.running
+  onPainterRunningChanged: painterRunning ? paint() : painterGone()
+
+  function loadPainter() {
+    var component = Qt.createComponent("LightPainter.qml")
+    if (component.status === Component.Ready) painter = component.createObject(root)
+    if (!painter) {
+      console.warn("light-wallpaper: " + component.errorString().trim())
+      painterTries = 4
+      painterFailed = true
+    }
+  }
+
+  Connections {
+    target: root.painter
+    function onSaid(line) { root.painterSaid(line) }
   }
 
   // The compositor has the picture; a few frames later it is on the screen.
@@ -238,6 +251,43 @@ Item {
     return null
   }
 
+  // The lock screen blurs the wallpaper until no detail is left, so it needs only
+  // a small copy. This one stays decoded, and the lock finds it in Qt's cache.
+  Variants {
+    id: lockStills
+    model: Quickshell.screens
+
+    Image {
+      required property var modelData
+      readonly property string path: root.painterWanted && !root.needsQt ? root.displayedBackground : ""
+      readonly property size size: root.lockStillSize(path, modelData)
+
+      visible: false
+      // The lock asks for the same address, which is what the cache goes by.
+      source: size.width > 0 ? root.imageUrl(path) + (root.reloadVersion ? "?v=" + root.reloadVersion : "") : ""
+      sourceSize: size
+      fillMode: Image.PreserveAspectCrop
+      asynchronous: true
+      cache: true
+    }
+  }
+
+  function lockStillSize(path, screen) {
+    var native = nativeSizes[path]
+    if (!path || !screen || native === undefined) return Qt.size(0, 0)
+    var width = Math.ceil(screen.width / 4)
+    var height = Math.ceil(screen.height / 4)
+    if (native.width > 0 && (native.width < width || native.height < height)) return Qt.size(native.width, native.height)
+    return Qt.size(width, height)
+  }
+
+  function lockStillFor(screen) {
+    for (var still of lockStills.instances) {
+      if (still.modelData === screen || still.modelData.name === screen.name) return still
+    }
+    return null
+  }
+
   // Returns the desktop background's QQuickPixmapCache descriptor for a still
   // wallpaper on screen once that panel's decoded image is ready, or null when
   // another renderer (video), an in-flight transition or decode, an unsized or
@@ -248,6 +298,11 @@ Item {
     if (displayedBackground !== path) return null
     var meta = nativeSizes[path]
     if (!meta || !meta.signature || meta.signature !== signature) return null
+    if (!needsQt) {
+      var still = lockStillFor(screen)
+      if (!still || still.status !== Image.Ready) return null
+      return { version: reloadVersion, width: still.size.width, height: still.size.height, ready: true }
+    }
     var panel = panelForScreen(screen)
     if (!panel || !panel.backgroundReady) return null
     var size = panel.decodeSize(path)
@@ -267,6 +322,12 @@ Item {
   function stillPending(screen, path, signature) {
     if (!screen || !path || suspended || isVideo(path)) return false
     if (displayedBackground !== "" && displayedBackground !== path) return false
+    if (!needsQt) {
+      if (displayedBackground === "") return readlinkProc.running
+      var still = lockStillFor(screen)
+      if (!still || still.status === Image.Ready || still.status === Image.Error) return false
+      return still.status === Image.Loading || sizeProbe.running || sizeQueue.indexOf(path) !== -1
+    }
     var panel = panelForScreen(screen)
     if (!panel) return false
     if (displayedBackground === "") return readlinkProc.running
@@ -624,7 +685,10 @@ Item {
     Qt.callLater(maybeFinishTransition)
   }
 
-  Component.onCompleted: refreshBackground()
+  Component.onCompleted: {
+    loadPainter()
+    refreshBackground()
+  }
 
   Variants {
     id: backgrounds

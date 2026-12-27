@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::io::{self, Read};
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::{SendFlags, send};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
@@ -211,15 +211,34 @@ pub struct State {
     /// A picture that cannot be read is not tried again on every change.
     failed: Option<u64>,
     is_settling: bool,
+    /// To the shell.
+    socket: UnixStream,
+    /// What went wrong while an event was handled. It ends the thread.
+    error: Option<Error>,
 }
 
-fn say(line: &str) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    writeln!(out, "{line}")?;
-    out.flush()
+/// Not `write`, which would end the whole shell if it closed the socket just now.
+fn say(socket: &UnixStream, line: &str) -> io::Result<()> {
+    let line = format!("{line}\n");
+    let mut rest = line.as_bytes();
+    while !rest.is_empty() {
+        match send(socket, rest, SendFlags::NOSIGNAL) {
+            Ok(length) => rest = &rest[length..],
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 impl State {
+    /// The shell or the compositor has gone, so there is nothing left to do.
+    fn stop_on_error(&mut self, result: Result<(), Error>) {
+        if let Err(error) = result {
+            self.error.get_or_insert(error);
+        }
+    }
+
     fn add_screen(
         &mut self,
         registry: &wl_registry::WlRegistry,
@@ -337,7 +356,7 @@ impl State {
                     Err(error) => {
                         self.failed = Some(id);
                         self.answered = Some(id);
-                        say(&format!("failed {id} {}", error.to_string().replace('\n', " ")))?;
+                        say(&self.socket, &format!("failed {id} {}", error.to_string().replace('\n', " ")))?;
                         return Ok(());
                     }
                 },
@@ -436,7 +455,7 @@ impl State {
             below.overlay = Some(overlay);
         }
         self.reveal = Some(Reveal { id, start: Instant::now(), time, pictures });
-        say(&format!("started {id}"))?;
+        say(&self.socket, &format!("started {id}"))?;
         Ok(())
     }
 
@@ -491,14 +510,6 @@ impl State {
 
 fn request_time(request: Option<&Request>) -> Option<Duration> {
     request.and_then(|request| request.reveal)
-}
-
-/// The shell or the compositor has gone, so there is nothing left to do.
-fn stop_on_error(result: Result<(), Error>) {
-    if let Err(error) = result {
-        eprintln!("light-wallpaper: {error}");
-        std::process::exit(1);
-    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -620,9 +631,9 @@ impl Dispatch<wl_callback::WlCallback, Mark> for State {
                 state.is_settling = false;
                 state.draw(connection, queue)
             }
-            Mark::Drawn(id) => say(&format!("ready {id}")).map_err(Error::from),
+            Mark::Drawn(id) => say(&state.socket, &format!("ready {id}")).map_err(Error::from),
         };
-        stop_on_error(result);
+        state.stop_on_error(result);
     }
 }
 
@@ -637,7 +648,8 @@ impl Dispatch<wl_callback::WlCallback, Frame> for State {
     ) {
         if let Some(overlay) = state.overlay(frame.0) {
             overlay.is_due = true;
-            stop_on_error(state.step(frame.0, connection, queue));
+            let result = state.step(frame.0, connection, queue);
+            state.stop_on_error(result);
         }
     }
 }
@@ -658,7 +670,8 @@ impl Dispatch<wl_buffer::WlBuffer, Use> for State {
             Use::Sheet(name) => {
                 if let Some(overlay) = state.overlay(*name).filter(|overlay| overlay.buffer == *buffer) {
                     overlay.is_free = true;
-                    stop_on_error(state.step(*name, connection, queue));
+                    let result = state.step(*name, connection, queue);
+                    state.stop_on_error(result);
                 }
             }
         }
@@ -719,8 +732,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 ..
             } => {
                 if let Some(button) = state.clicks.press(button, time, state.at) {
-                    // Without a shell to hear it, the next read ends the program.
-                    let _ = say(&format!("click {button}"));
+                    // Without a shell to hear it, the next read ends the thread.
+                    let _ = say(&state.socket, &format!("click {button}"));
                 }
             }
             _ => {}
@@ -742,7 +755,7 @@ delegate_noop!(State: wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 
-pub fn run() -> Result<(), Error> {
+pub fn run(mut socket: UnixStream) -> Result<(), Error> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut events): (GlobalList, EventQueue<State>) = registry_queue_init(&connection)?;
     let queue = events.handle();
@@ -766,6 +779,8 @@ pub fn run() -> Result<(), Error> {
         answered: None,
         failed: None,
         is_settling: false,
+        socket: socket.try_clone()?,
+        error: None,
     };
     let _seat: Option<wl_seat::WlSeat> = globals.bind(&queue, 1..=5, ()).ok();
     for global in globals.contents().clone_list() {
@@ -774,17 +789,19 @@ pub fn run() -> Result<(), Error> {
         }
     }
 
-    let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut input = Input::default();
     loop {
         events.dispatch_pending(&mut state)?;
+        if let Some(error) = state.error.take() {
+            return Err(error);
+        }
         events.flush()?;
         let Some(guard) = events.prepare_read() else {
             continue;
         };
         let (has_events, has_input) = {
             let fd = guard.connection_fd();
-            let mut fds = [PollFd::new(&fd, PollFlags::IN), PollFd::new(&stdin, PollFlags::IN)];
+            let mut fds = [PollFd::new(&fd, PollFlags::IN), PollFd::new(&socket, PollFlags::IN)];
             let wait = state.reveal.as_ref().map(|reveal| {
                 let left = reveal.deadline().saturating_duration_since(Instant::now());
                 Timespec { tv_sec: left.as_secs() as i64, tv_nsec: left.subsec_nanos().into() }
@@ -809,7 +826,7 @@ pub fn run() -> Result<(), Error> {
         }
         if has_input {
             let mut chunk = [0; 4096];
-            let length = stdin.read(&mut chunk)?;
+            let length = socket.read(&mut chunk)?;
             if length == 0 {
                 return Ok(());
             }

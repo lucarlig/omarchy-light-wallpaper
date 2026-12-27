@@ -1,0 +1,3 @@
+module LightWallpaper
+plugin light_wallpaper
+classname LightWallpaperPlugin

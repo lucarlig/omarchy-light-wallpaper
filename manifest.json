@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "io.github.lucarlig.light-wallpaper",
   "name": "Light Wallpaper",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "lucarlig",
   "license": "MIT",
   "homepage": "https://github.com/lucarlig/omarchy-light-wallpaper",
-  "description": "Omarchy's wallpaper with a small Rust program behind it, so a still picture no longer holds hundreds of megabytes of graphics memory.",
+  "description": "Omarchy's wallpaper, drawn by a small Rust module inside the shell, so a still picture no longer holds hundreds of megabytes of graphics memory.",
   "kinds": [
     "service"
   ],

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the program and lets the plugin draw the wallpaper. Run it again after an
+# Builds the painter and lets the plugin draw the wallpaper. Run it again after an
 # update. It never calls sudo.
 #
 #   ./install.sh              build, install, enable
@@ -34,13 +34,16 @@ case "${1:-}" in
 esac
 
 command -v cargo >/dev/null || fail "Rust is missing. Install it with: omarchy pkg add rust"
+for tool in g++ pkg-config; do
+  command -v "$tool" >/dev/null || fail "$tool is missing. Install it with: omarchy pkg add base-devel"
+done
 
 # Built outside the plugin folder: the shell reloads the plugin whenever a file
 # in here changes.
-CARGO_TARGET_DIR="$cache/target" cargo build --release --locked --manifest-path "$here/Cargo.toml"
-mkdir -p "$here/bin"
-install -m755 "$cache/target/release/light-wallpaper" "$here/bin/light-wallpaper.new"
-mv -- "$here/bin/light-wallpaper.new" "$here/bin/light-wallpaper"
+CARGO_TARGET_DIR="$cache/target" "$here/build.sh" "$here/module"
+# From before 0.2.0, when the painter was a program of its own.
+rm -f -- "$here/bin/light-wallpaper"
+[[ ! -d $here/bin ]] || rmdir --ignore-fail-on-non-empty -- "$here/bin"
 
 omarchy plugin validate "$here"
 omarchy-shell shell rescanPlugins

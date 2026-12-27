@@ -3,7 +3,8 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
-use std::process::{Command, Stdio};
+use std::panic::catch_unwind;
+use std::path::Path;
 
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 use wayland_client::QueueHandle;
@@ -25,20 +26,10 @@ impl Pixels {
     pub fn render(path: &str, screen: Size) -> Result<Pixels, Error> {
         let mut file =
             File::from(memfd_create("light-wallpaper", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
-        let output = Command::new("/proc/self/exe")
-            .arg("render")
-            .arg(path)
-            .args([screen.0.to_string(), screen.1.to_string()])
-            .stdin(Stdio::null())
-            .stdout(file.try_clone()?)
-            .stderr(Stdio::piped())
-            .spawn()?
-            .wait_with_output()?;
-        if !output.status.success() {
-            let reason = String::from_utf8_lossy(&output.stderr);
-            let reason = reason.trim().trim_start_matches("light-wallpaper: ").to_string();
-            return Err(if reason.is_empty() { output.status.to_string() } else { reason }.into());
-        }
+        // A picture that trips the decoder is only a picture that cannot be read.
+        let mut out = file.try_clone()?;
+        catch_unwind(move || picture::render(Path::new(path), screen, &mut out).map_err(|e| e.to_string()))
+            .map_err(|_| "the picture cannot be decoded")??;
         let size = picture::size_of(&mut file)?;
         keep_length(&file)?;
         Ok(Pixels { file, size })
