@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+#[derive(Clone)]
 pub struct Request {
     pub id: u64,
     pub path: String,
@@ -14,8 +15,31 @@ pub enum Line {
     /// Have this picture ready, a request for it is about to come.
     Prepare(String),
     Forget,
-    /// Show nothing until the next request.
+    /// Something else draws the wallpaper until the next request.
     Hide,
+    Frame(Border),
+}
+
+/// A border around the desktop, over the picture.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Border {
+    /// In the units of the compositor.
+    pub width: u32,
+    /// Blue, green, red and alpha, with the alpha already in the other three.
+    pub color: [u8; 4],
+}
+
+/// Such as `48 ff101315`: the width, then alpha, red, green and blue.
+fn frame(text: &str) -> Option<Border> {
+    let (width, color) = text.split_once(' ')?;
+    if color.len() != 8 {
+        return None;
+    }
+    let [blue, green, red, alpha] = u32::from_str_radix(color, 16).ok()?.to_le_bytes();
+    let shown = |part: u8| ((u16::from(part) * u16::from(alpha) + 127) / 255) as u8;
+    let color = [shown(blue), shown(green), shown(red), alpha];
+    // A wider one would leave nothing of the desktop.
+    Some(Border { width: width.parse::<u32>().ok()?.min(1000), color })
 }
 
 /// The path is the rest of the line, spaces and all.
@@ -38,6 +62,7 @@ fn parse(line: &str) -> Option<Line> {
         "prepare" => whole(rest).map(Line::Prepare),
         "forget" => Some(Line::Forget),
         "hide" if rest.is_empty() => Some(Line::Hide),
+        "frame" => frame(rest).map(Line::Frame),
         _ => None,
     }
 }
@@ -69,6 +94,7 @@ mod tests {
             Line::Prepare(path) => format!("prepare {path}"),
             Line::Forget => "forget".into(),
             Line::Hide => "hide".into(),
+            Line::Frame(Border { width, color }) => format!("frame {width} {color:?}"),
         }
     }
 
@@ -82,6 +108,9 @@ mod tests {
             ("prepare /a b", "prepare /a b"),
             ("forget", "forget"),
             ("hide", "hide"),
+            ("frame 48 ff102030", "frame 48 [48, 32, 16, 255]"),
+            ("frame 0 00000000", "frame 0 [0, 0, 0, 0]"),
+            ("frame 9999 80ff0000", "frame 1000 [0, 0, 128, 128]"),
         ] {
             assert_eq!(parse(line).as_ref().map(told).as_deref(), Some(meaning), "{line}");
         }
@@ -103,6 +132,11 @@ mod tests {
             "prepare",
             "prepare a",
             "Show 7 /a",
+            "frame",
+            "frame 48",
+            "frame 48 102030",
+            "frame -1 ff102030",
+            "frame 48 xx102030",
         ] {
             assert!(parse(line).is_none(), "{line}");
         }

@@ -8,18 +8,20 @@
 //! reveal 8 840 /path/to/picture   the same, opening from the middle in 840 ms
 //! prepare /path/to/picture        have it ready, `reveal` or `show` comes soon
 //! forget                          it does not
-//! hide                            show nothing until the next `show`
+//! hide                            something else draws a video until the next `show`
+//! frame 48 ff101315               a border of 48 units over it all, in this color
 //!
 //! started 8          the picture begins to show
 //! ready 7            it is on every screen
-//! failed 7 reason    it is not, and the one before stays
+//! failed 7 reason    it cannot be read, and the one before stays
 //! click left         a double click on the desktop (or "right")
 //! ```
 //!
 //! It ends when the shell closes the socket. When it ends by itself, it closes the
-//! socket, and the shell draws the wallpaper instead.
+//! socket, and the shell starts it again.
 
 mod clicks;
+mod over;
 mod picture;
 mod pixels;
 mod requests;

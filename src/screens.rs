@@ -30,9 +30,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::clicks::Clicks;
+use crate::over::{self, Makers, Over};
 use crate::picture::Size;
 use crate::pixels::{Pixels, Sheet};
-use crate::requests::{Input, Line, Request};
+use crate::requests::{Border, Input, Line, Request};
 use crate::reveal::Cut;
 
 type Error = Box<dyn std::error::Error>;
@@ -41,6 +42,10 @@ type Error = Box<dyn std::error::Error>;
 const NAMESPACE: &str = "omarchy-background";
 /// Scales are counted in parts of this.
 const WHOLE: u32 = 120;
+/// Stands for the request on a surface that shows one color.
+const PLAIN: u64 = 0;
+const BLACK: [u8; 4] = [0, 0, 0, 0xff];
+const CLEAR: [u8; 4] = [0; 4];
 
 #[expect(clippy::struct_field_names, reason = "the name that Wayland has for it")]
 struct Surface {
@@ -56,12 +61,13 @@ struct Surface {
     shown: Option<(u64, Size)>,
     /// The next picture, over this one while it is being revealed.
     overlay: Option<Overlay>,
+    /// The sides of the frame, over that, and what they were made for.
+    sides: Vec<Over>,
+    framed: Option<(Size, Border)>,
 }
 
 struct Overlay {
-    surface: wl_surface::WlSurface,
-    subsurface: wl_subsurface::WlSubsurface,
-    viewport: WpViewport,
+    over: Over,
     sheet: Sheet,
     buffer: wl_buffer::WlBuffer,
     cut: Cut,
@@ -75,9 +81,7 @@ struct Overlay {
 
 impl Overlay {
     fn destroy(self) {
-        self.viewport.destroy();
-        self.subsurface.destroy();
-        self.surface.destroy();
+        self.over.destroy();
         self.buffer.destroy();
     }
 
@@ -91,15 +95,16 @@ impl Overlay {
     ) -> io::Result<()> {
         let areas = self.cut.open(time, picture.file(), self.sheet.file())?;
         self.is_due = false;
-        self.surface.frame(queue, Frame(screen));
+        let surface = &self.over.surface;
+        surface.frame(queue, Frame(screen));
         if !areas.is_empty() {
             self.is_free = false;
-            self.surface.attach(Some(&self.buffer), 0, 0);
+            surface.attach(Some(&self.buffer), 0, 0);
             for (left, top, width, height) in areas {
-                self.surface.damage_buffer(left, top, width, height);
+                surface.damage_buffer(left, top, width, height);
             }
         }
-        self.surface.commit();
+        surface.commit();
         Ok(())
     }
 }
@@ -126,6 +131,7 @@ impl Surface {
         if let Some(overlay) = self.overlay {
             overlay.destroy();
         }
+        self.sides.into_iter().for_each(Over::destroy);
         if let Some(fractional) = self.fractional {
             fractional.destroy();
         }
@@ -156,11 +162,17 @@ struct Screen {
     /// Whole numbers only, rounded up.
     scale: u32,
     surface: Option<Surface>,
+    /// Clear, over the video that something else draws. It takes the clicks.
+    cover: Option<Surface>,
 }
 
 impl Screen {
+    fn surfaces(&mut self) -> impl Iterator<Item = &mut Surface> {
+        self.surface.iter_mut().chain(&mut self.cover)
+    }
+
     fn pixels(&self) -> Option<Size> {
-        let surface = self.surface.as_ref()?;
+        let surface = self.surface.as_ref().or(self.cover.as_ref())?;
         let scale = surface.scale.unwrap_or(self.scale * WHOLE);
         surface.size.map(|size| in_pixels(size, scale))
     }
@@ -190,11 +202,9 @@ pub enum Use {
 }
 
 pub struct State {
-    compositor: wl_compositor::WlCompositor,
-    subcompositor: wl_subcompositor::WlSubcompositor,
+    makers: Makers,
     shm: wl_shm::WlShm,
     layer_shell: ZwlrLayerShellV1,
-    viewporter: WpViewporter,
     fractional: Option<WpFractionalScaleManagerV1>,
     cursors: Option<WpCursorShapeManagerV1>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
@@ -202,6 +212,13 @@ pub struct State {
     clicks: Clicks,
     screens: HashMap<u32, Screen>,
     wanted: Option<Request>,
+    /// The last one that could be read. It stays when the next one cannot.
+    good: Option<Request>,
+    /// There is none, so the desktop is black.
+    is_blank: bool,
+    /// Something else draws the wallpaper.
+    is_hidden: bool,
+    border: Border,
     reveal: Option<Reveal>,
     /// The request that has been revealed; it moves only once.
     revealed: Option<u64>,
@@ -209,8 +226,6 @@ pub struct State {
     prepared: Option<(String, HashMap<Size, Pixels>)>,
     /// The request that the shell has been told about.
     answered: Option<u64>,
-    /// A picture that cannot be read is not tried again on every change.
-    failed: Option<u64>,
     is_settling: bool,
     /// To the shell.
     socket: UnixStream,
@@ -248,19 +263,28 @@ impl State {
         queue: &QueueHandle<State>,
     ) {
         let output = registry.bind(name, version.min(4), queue, name);
-        self.screens.insert(name, Screen { output, scale: 1, surface: None });
+        self.screens.insert(name, Screen { output, scale: 1, surface: None, cover: None });
         self.add_surface(name, queue);
     }
 
+    /// Adds the surface that a screen has to have now, unless it is there.
     fn add_surface(&mut self, name: u32, queue: &QueueHandle<State>) {
         let Some(screen) = self.screens.get_mut(&name) else {
             return;
         };
-        let surface = self.compositor.create_surface(queue, ());
+        let (place, kind) = if self.is_hidden {
+            (&mut screen.cover, Layer::Bottom)
+        } else {
+            (&mut screen.surface, Layer::Background)
+        };
+        if place.is_some() {
+            return;
+        }
+        let surface = self.makers.compositor.create_surface(queue, ());
         let layer = self.layer_shell.get_layer_surface(
             &surface,
             Some(&screen.output),
-            Layer::Background,
+            kind,
             NAMESPACE.into(),
             queue,
             name,
@@ -269,11 +293,11 @@ impl State {
         // Under the bar too.
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        let viewport = self.viewporter.get_viewport(&surface, queue, ());
+        let viewport = self.makers.viewporter.get_viewport(&surface, queue, ());
         let fractional =
             self.fractional.as_ref().map(|manager| manager.get_fractional_scale(&surface, queue, name));
         surface.commit();
-        screen.surface = Some(Surface {
+        *place = Some(Surface {
             surface,
             layer,
             viewport,
@@ -282,30 +306,49 @@ impl State {
             scale: None,
             shown: None,
             overlay: None,
+            sides: Vec::new(),
+            framed: None,
         });
     }
 
     fn remove_screen(&mut self, name: u32) {
         if let Some(screen) = self.screens.remove(&name) {
-            if let Some(surface) = screen.surface {
-                surface.destroy();
-            }
+            screen.surface.into_iter().chain(screen.cover).for_each(Surface::destroy);
             if screen.output.version() >= 3 {
                 screen.output.release();
             }
         }
     }
 
-    /// Fresh surfaces, which show nothing before they get a picture.
+    /// Takes the pictures away, and puts something clear over the video instead.
     fn hide(&mut self, queue: &QueueHandle<State>) {
         self.wanted = None;
+        self.good = None;
+        self.is_blank = false;
         self.reveal = None;
+        self.is_hidden = true;
+        for screen in self.screens.values_mut() {
+            if let Some(surface) = screen.surface.take() {
+                surface.destroy();
+            }
+        }
+        self.add_surfaces(queue);
+    }
+
+    fn want(&mut self, request: Request, queue: &QueueHandle<State>) {
+        self.wanted = Some(request);
+        self.is_blank = false;
+        if self.is_hidden {
+            // What is clear stays until the picture is there.
+            self.is_hidden = false;
+            self.add_surfaces(queue);
+        }
+    }
+
+    fn add_surfaces(&mut self, queue: &QueueHandle<State>) {
         let names: Vec<u32> = self.screens.keys().copied().collect();
         for name in names {
-            if let Some(surface) = self.screens.get_mut(&name).and_then(|screen| screen.surface.take()) {
-                surface.destroy();
-                self.add_surface(name, queue);
-            }
+            self.add_surface(name, queue);
         }
     }
 
@@ -321,15 +364,66 @@ impl State {
         }
     }
 
+    /// Puts the frame on the surfaces that do not have it like this yet.
+    fn draw_frame(&mut self, queue: &QueueHandle<State>) -> io::Result<()> {
+        for surface in self.screens.values_mut().flat_map(Screen::surfaces) {
+            let Some(size) = surface.size.filter(|size| surface.framed != Some((*size, self.border))) else {
+                continue;
+            };
+            surface.framed = Some((size, self.border));
+            surface.sides.drain(..).for_each(Over::destroy);
+            let dot = Pixels::dot(self.border.color)?;
+            let edges = (size, self.border.width);
+            surface.sides = over::frame(&self.makers, &surface.surface, edges, &dot, &self.shm, queue);
+            // Without a picture yet, the frame comes together with it.
+            if surface.shown.is_some() {
+                surface.surface.commit();
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills the surfaces that have no picture to show.
+    fn draw_plain(&mut self, queue: &QueueHandle<State>) -> io::Result<()> {
+        for screen in self.screens.values_mut() {
+            let Some(pixels) = screen.pixels() else {
+                continue;
+            };
+            let blank = screen.surface.iter_mut().filter(|_| self.is_blank).map(|surface| (surface, BLACK));
+            for (surface, color) in blank.chain(screen.cover.iter_mut().map(|surface| (surface, CLEAR))) {
+                if let Some(size) = surface.size.filter(|_| surface.shown != Some((PLAIN, pixels))) {
+                    surface.show(PLAIN, size, pixels, &Pixels::dot(color)?, &self.shm, queue);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The picture on the screens stays. The shell may know another one.
+    fn fail(
+        &mut self,
+        id: u64,
+        reason: &str,
+        connection: &Connection,
+        queue: &QueueHandle<State>,
+    ) -> io::Result<()> {
+        // When that one is gone too, by the time a screen changes, there is none left.
+        self.wanted = self.good.take().filter(|good| good.id != id);
+        self.is_blank = self.wanted.is_none();
+        self.settle(connection, queue);
+        say(&self.socket, &format!("failed {id} {}", reason.replace('\n', " ")))
+    }
+
     fn draw(&mut self, connection: &Connection, queue: &QueueHandle<State>) -> Result<(), Error> {
-        let Some(request) = &self.wanted else {
+        self.draw_frame(queue)?;
+        self.draw_plain(queue)?;
+        // The compositor gets the files before they are closed.
+        connection.flush()?;
+        let Some(request) = self.wanted.clone() else {
             self.prepare();
             return Ok(());
         };
-        let (id, path) = (request.id, request.path.clone());
-        if self.failed == Some(id) {
-            return Ok(());
-        }
+        let (id, path) = (request.id, &request.path);
         if self.reveal.is_some() {
             let is_same = self.reveal.as_ref().is_some_and(|reveal| reveal.id == id);
             let fits = |screen: &Screen| {
@@ -346,11 +440,11 @@ impl State {
             // Another picture is wanted, or a screen changed.
             self.end_reveal(queue);
         }
-        let time = request_time(self.wanted.as_ref()).filter(|_| self.revealed != Some(id));
+        let time = request.reveal.filter(|_| self.revealed != Some(id));
 
         // Screens of the same size share the pixels.
         let mut drawn: HashMap<Size, Pixels> = HashMap::new();
-        if self.prepared.as_ref().is_some_and(|(prepared, _)| *prepared == path) {
+        if self.prepared.as_ref().is_some_and(|(prepared, _)| prepared == path) {
             drawn = self.prepared.take().map_or_else(HashMap::new, |(_, pictures)| pictures);
         }
         let mut moving = Vec::new();
@@ -366,14 +460,9 @@ impl State {
             };
             let picture = match drawn.entry(pixels) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => match Pixels::render(&path, pixels) {
+                Entry::Vacant(entry) => match Pixels::render(path, pixels) {
                     Ok(picture) => entry.insert(picture),
-                    Err(error) => {
-                        self.failed = Some(id);
-                        self.answered = Some(id);
-                        say(&self.socket, &format!("failed {id} {}", error.to_string().replace('\n', " ")))?;
-                        return Ok(());
-                    }
+                    Err(error) => return Ok(self.fail(id, &error.to_string(), connection, queue)?),
                 },
             };
             if time.is_some() && surface.shown.is_some() {
@@ -382,6 +471,7 @@ impl State {
                 surface.show(id, size, pixels, picture, &self.shm, queue);
             }
         }
+        self.good = Some(request);
         if let Some(time) = time.filter(|_| !moving.is_empty()) {
             self.start_reveal(id, time, &moving, drawn, queue)?;
         }
@@ -392,7 +482,7 @@ impl State {
         Ok(())
     }
 
-    /// Tells the shell once the picture is on every screen.
+    /// Once the picture is on every screen, tells the shell and uncovers it.
     fn answer(&mut self, connection: &Connection, queue: &QueueHandle<State>) {
         let Some(id) = self.wanted.as_ref().map(|request| request.id) else {
             return;
@@ -402,6 +492,9 @@ impl State {
         });
         if is_everywhere && self.answered != Some(id) {
             self.answered = Some(id);
+            for cover in self.screens.values_mut().filter_map(|screen| screen.cover.take()) {
+                cover.destroy();
+            }
             connection.display().sync(queue, Mark::Drawn(id));
         }
     }
@@ -441,29 +534,16 @@ impl State {
             let Some(picture) = pictures.get(pixels) else {
                 continue;
             };
-            let surface = self.compositor.create_surface(queue, ());
-            // Clicks go to the surface below.
-            let nowhere = self.compositor.create_region(queue, ());
-            surface.set_input_region(Some(&nowhere));
-            nowhere.destroy();
-            let subsurface = self.subcompositor.get_subsurface(&surface, &below.surface, queue, ());
-            subsurface.set_desync();
-            let viewport = self.viewporter.get_viewport(&surface, queue, ());
-            viewport.set_destination(size.0 as i32, size.1 as i32);
+            let over = Over::new(&self.makers, &below.surface, *size, queue);
+            over.subsurface.set_desync();
+            if let Some(side) = below.sides.first() {
+                over.subsurface.place_below(&side.surface);
+            }
             let sheet = Sheet::new(picture.size())?;
             let buffer = sheet.buffer(&self.shm, *name, queue);
             let cut = Cut::new(picture.size());
-            let mut overlay = Overlay {
-                surface,
-                subsurface,
-                viewport,
-                sheet,
-                buffer,
-                cut,
-                pixels: *pixels,
-                is_free: true,
-                is_due: true,
-            };
+            let mut overlay =
+                Overlay { over, sheet, buffer, cut, pixels: *pixels, is_free: true, is_due: true };
             overlay.step(0.0, picture, *name, queue)?;
             // A new subsurface shows with the next commit of the one below.
             below.surface.commit();
@@ -523,10 +603,6 @@ impl State {
     }
 }
 
-fn request_time(request: Option<&Request>) -> Option<Duration> {
-    request.and_then(|request| request.reveal)
-}
-
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
         state: &mut State,
@@ -578,7 +654,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, u32> for State {
         queue: &QueueHandle<State>,
     ) {
         let Some(screen) = state.screens.get_mut(name) else { return };
-        let Some(surface) = screen.surface.as_mut().filter(|surface| surface.layer == *layer) else { return };
+        let Some(surface) = screen.surfaces().find(|surface| surface.layer == *layer) else { return };
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
                 layer.ack_configure(serial);
@@ -587,7 +663,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, u32> for State {
             }
             // The compositor took it down, for one because the screen is going.
             zwlr_layer_surface_v1::Event::Closed => {
-                if let Some(surface) = screen.surface.take() {
+                let is_closed = |surface: &mut Surface| surface.layer == *layer;
+                let closed = screen.surface.take_if(is_closed).or_else(|| screen.cover.take_if(is_closed));
+                if let Some(surface) = closed {
                     surface.destroy();
                     connection.display().sync(queue, Reopen(*name));
                 }
@@ -609,9 +687,7 @@ impl Dispatch<wl_callback::WlCallback, Reopen> for State {
         _: &Connection,
         queue: &QueueHandle<State>,
     ) {
-        if state.screens.get(&screen.0).is_some_and(|screen| screen.surface.is_none()) {
-            state.add_surface(screen.0, queue);
-        }
+        state.add_surface(screen.0, queue);
     }
 }
 
@@ -625,8 +701,9 @@ impl Dispatch<WpFractionalScaleV1, u32> for State {
         queue: &QueueHandle<State>,
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && let Some(surface) = state.screens.get_mut(name).and_then(|screen| screen.surface.as_mut())
-            && surface.fractional.as_ref() == Some(fractional)
+            && let Some(surface) = state.screens.get_mut(name).and_then(|screen| {
+                screen.surfaces().find(|surface| surface.fractional.as_ref() == Some(fractional))
+            })
         {
             surface.scale = Some(scale.max(1));
             state.settle(connection, queue);
@@ -778,11 +855,13 @@ pub fn run(mut socket: UnixStream) -> Result<(), Error> {
     let queue = events.handle();
     let mut state = State {
         // From 4 on, changes are told in pixels of the picture.
-        compositor: globals.bind(&queue, 4..=4, ())?,
-        subcompositor: globals.bind(&queue, 1..=1, ())?,
+        makers: Makers {
+            compositor: globals.bind(&queue, 4..=4, ())?,
+            subcompositor: globals.bind(&queue, 1..=1, ())?,
+            viewporter: globals.bind(&queue, 1..=1, ())?,
+        },
         shm: globals.bind(&queue, 1..=1, ())?,
         layer_shell: globals.bind(&queue, 1..=4, ())?,
-        viewporter: globals.bind(&queue, 1..=1, ())?,
         fractional: globals.bind(&queue, 1..=1, ()).ok(),
         cursors: globals.bind(&queue, 1..=1, ()).ok(),
         pointer: None,
@@ -790,11 +869,14 @@ pub fn run(mut socket: UnixStream) -> Result<(), Error> {
         clicks: Clicks::default(),
         screens: HashMap::new(),
         wanted: None,
+        good: None,
+        is_blank: false,
+        is_hidden: false,
+        border: Border::default(),
         reveal: None,
         revealed: None,
         prepared: None,
         answered: None,
-        failed: None,
         is_settling: false,
         socket: socket.try_clone()?,
         error: None,
@@ -849,7 +931,7 @@ pub fn run(mut socket: UnixStream) -> Result<(), Error> {
             }
             for line in input.add(&chunk[..length]) {
                 match line {
-                    Line::Draw(request) => state.wanted = Some(request),
+                    Line::Draw(request) => state.want(request, &queue),
                     Line::Prepare(path) => {
                         if state.prepared.as_ref().is_none_or(|(prepared, _)| *prepared != path) {
                             state.prepared = Some((path, HashMap::new()));
@@ -857,6 +939,7 @@ pub fn run(mut socket: UnixStream) -> Result<(), Error> {
                     }
                     Line::Forget => state.prepared = None,
                     Line::Hide => state.hide(&queue),
+                    Line::Frame(border) => state.border = border,
                 }
                 state.settle(&connection, &queue);
             }

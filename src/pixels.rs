@@ -1,7 +1,7 @@
 //! The pixels of one screen on their way to the compositor.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::panic::catch_unwind;
 use std::path::Path;
@@ -20,6 +20,7 @@ type Error = Box<dyn std::error::Error>;
 pub struct Pixels {
     file: File,
     size: Size,
+    format: wl_shm::Format,
 }
 
 impl Pixels {
@@ -32,7 +33,16 @@ impl Pixels {
             .map_err(|_| "the picture cannot be decoded")??;
         let size = picture::size_of(&mut file)?;
         keep_length(&file)?;
-        Ok(Pixels { file, size })
+        Ok(Pixels { file, size, format: wl_shm::Format::Xrgb8888 })
+    }
+
+    /// One pixel, which the compositor stretches as far as it is told to.
+    pub fn dot(color: [u8; 4]) -> io::Result<Pixels> {
+        let mut file =
+            File::from(memfd_create("light-wallpaper-dot", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+        file.write_all(&color)?;
+        keep_length(&file)?;
+        Ok(Pixels { file, size: (1, 1), format: wl_shm::Format::Argb8888 })
     }
 
     pub fn size(&self) -> Size {
@@ -44,7 +54,7 @@ impl Pixels {
     }
 
     pub fn buffer(&self, shm: &wl_shm::WlShm, queue: &QueueHandle<State>) -> wl_buffer::WlBuffer {
-        buffer(&self.file, self.size, wl_shm::Format::Xrgb8888, Use::Picture, shm, queue)
+        buffer(&self.file, self.size, self.format, Use::Picture, shm, queue)
     }
 }
 
