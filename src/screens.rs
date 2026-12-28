@@ -566,6 +566,8 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
     }
 }
 
+// The answer for a surface that was replaced meanwhile can still be on its way.
+// The new one has to wait for its own.
 impl Dispatch<ZwlrLayerSurfaceV1, u32> for State {
     fn event(
         state: &mut State,
@@ -575,18 +577,17 @@ impl Dispatch<ZwlrLayerSurfaceV1, u32> for State {
         connection: &Connection,
         queue: &QueueHandle<State>,
     ) {
+        let Some(screen) = state.screens.get_mut(name) else { return };
+        let Some(surface) = screen.surface.as_mut().filter(|surface| surface.layer == *layer) else { return };
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
                 layer.ack_configure(serial);
-                if let Some(surface) = state.screens.get_mut(name).and_then(|screen| screen.surface.as_mut())
-                {
-                    surface.size = (width > 0 && height > 0).then_some((width, height));
-                }
+                surface.size = (width > 0 && height > 0).then_some((width, height));
                 state.settle(connection, queue);
             }
             // The compositor took it down, for one because the screen is going.
             zwlr_layer_surface_v1::Event::Closed => {
-                if let Some(surface) = state.screens.get_mut(name).and_then(|screen| screen.surface.take()) {
+                if let Some(surface) = screen.surface.take() {
                     surface.destroy();
                     connection.display().sync(queue, Reopen(*name));
                 }
@@ -617,7 +618,7 @@ impl Dispatch<wl_callback::WlCallback, Reopen> for State {
 impl Dispatch<WpFractionalScaleV1, u32> for State {
     fn event(
         state: &mut State,
-        _: &WpFractionalScaleV1,
+        fractional: &WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
         name: &u32,
         connection: &Connection,
@@ -625,6 +626,7 @@ impl Dispatch<WpFractionalScaleV1, u32> for State {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
             && let Some(surface) = state.screens.get_mut(name).and_then(|screen| screen.surface.as_mut())
+            && surface.fractional.as_ref() == Some(fractional)
         {
             surface.scale = Some(scale.max(1));
             state.settle(connection, queue);
