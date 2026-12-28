@@ -44,9 +44,9 @@ omarchy restart shell
 ```
 
 GitHub builds the module from the source of each version, for x86_64 and ARM computers
-([releases](https://github.com/lucarlig/omarchy-light-wallpaper/releases)). The installer checks
-the download against the release's checksums. To see for yourself which commit a file was built
-from:
+([releases](https://github.com/lucarlig/omarchy-light-wallpaper/releases)). The installer takes
+a download only if it has the checksum in [module.sha256](module.sha256), which is part of this
+repository. To see for yourself which commit a file was built from:
 
 ```bash
 gh attestation verify module/liblight_wallpaper.so --repo lucarlig/omarchy-light-wallpaper
@@ -107,7 +107,9 @@ omarchy plugin validate "$PWD"
 ```
 
 GitHub runs the same checks on every push. To release, set the version in `manifest.json` and
-`Cargo.toml`, then push the tag `v` and that version: GitHub builds the files and publishes them.
+`Cargo.toml`, then push the tag `v` and that version, and nothing else: GitHub builds the files and
+publishes them. Then save the release's `SHA256SUMS` as `module.sha256`, commit, and push `main`.
+GitHub checks there that these files were built from the tag.
 
 ## License
 

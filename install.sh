@@ -20,17 +20,20 @@ has_plugin() {
   omarchy plugin list --json | jq -e --arg id "$id" "any(.[]; .id == \$id $1)" >/dev/null
 }
 
-# The painter that GitHub built from the source of this version.
+# The painter that GitHub built from the source of this version. Files of a release
+# can be replaced, so only one with the checksum in this repository is installed.
 download() {
-  local version
+  local version file
   version=$(jq -r .version "$here/manifest.json")
+  file=light-wallpaper-$(uname -m).so
   files=$(mktemp -d)
   trap 'rm -rf -- "$files"' EXIT
-  curl -fsSL --fail-early --proto '=https' --output-dir "$files" --remote-name-all \
-    "https://github.com/lucarlig/omarchy-light-wallpaper/releases/download/v$version/{light-wallpaper-$(uname -m).so,SHA256SUMS}" ||
+  curl -fsSL --proto '=https' --output "$files/$file" \
+    "https://github.com/lucarlig/omarchy-light-wallpaper/releases/download/v$version/$file" ||
     fail "cannot download version $version for $(uname -m). To build it here instead: ./install.sh --build"
-  (cd "$files" && sha256sum --check --strict --quiet --ignore-missing SHA256SUMS) || fail "the download is damaged"
-  install -Dm755 "$files/light-wallpaper-$(uname -m).so" "$here/module/liblight_wallpaper.so.new"
+  (cd "$files" && sha256sum --check --strict --quiet --ignore-missing "$here/module.sha256") ||
+    fail "the download does not have the checksum in module.sha256, so it was not installed"
+  install -Dm755 "$files/$file" "$here/module/liblight_wallpaper.so.new"
   mv -- "$here/module/liblight_wallpaper.so.new" "$here/module/liblight_wallpaper.so"
   install -m644 "$here/qt/qmldir" "$here/module/qmldir"
 }
