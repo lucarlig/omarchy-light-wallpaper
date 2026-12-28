@@ -8,6 +8,7 @@
 //! reveal 8 840 /path/to/picture   the same, opening from the middle in 840 ms
 //! prepare /path/to/picture        have it ready, `reveal` or `show` comes soon
 //! forget                          it does not
+//! hide                            show nothing until the next `show`
 //!
 //! started 8          the picture begins to show
 //! ready 7            it is on every screen

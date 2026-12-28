@@ -48,8 +48,8 @@ Item {
   property string pendingShellRaw: ""
   property real revealProgress: 1
   readonly property bool ready: {
-    if (suspended || isVideo(displayedBackground)) return true
-    if (!needsQt) return drawnKey === wantedKey
+    if (isVideo(displayedBackground)) return true
+    if (!needsQt) return suspended || drawnKey === wantedKey
     if (backgrounds.instances.length === 0) return false
     for (var panel of backgrounds.instances) {
       if (!panel.backgroundReady) return false
@@ -84,16 +84,30 @@ Item {
 
   readonly property bool needsQt: painterFailed || unreadablePath !== ""
     && (unreadablePath === displayedBackground || unreadablePath === incomingBackground)
-  // OWE's video would be hidden behind the painter's picture.
-  readonly property bool painterWanted: !suspended && displayedBackground !== "" && !isVideo(displayedBackground)
+  readonly property bool painterWanted: displayedBackground !== "" && !isVideo(displayedBackground)
     && unreadablePath !== displayedBackground && painterTries < 4
-  readonly property bool panelsNeeded: !suspended && (needsQt || incomingBackground !== "" && !painterReveals)
+  readonly property bool panelsNeeded: needsQt || !suspended && incomingBackground !== "" && !painterReveals
 
   onWantedKeyChanged: paint()
   onReloadVersionChanged: unreadablePath = ""
   onPainterWantedChanged: Qt.callLater(updatePainter)
   onPreparedBackgroundChanged: {
     if (painterRunning) painter.write(preparedBackground ? "prepare " + preparedBackground + "\n" : "forget\n")
+    if (suspended && !preparedBackground) paint()
+  }
+  // The painter's picture would lie over OWE's video.
+  onSuspendedChanged: {
+    if (suspended && painterRunning) {
+      painterTimeout.stop()
+      painterDrawn.stop()
+      // No answer to what was asked before counts now.
+      painterRequest += 1
+      drawnKey = ""
+      painter.write("hide\n")
+      // Nobody sees the rest of the transition.
+      if (painterReveals && !finishingTransition) finishReveal()
+    }
+    paint()
   }
 
   function updatePainter() {
@@ -107,6 +121,11 @@ Item {
     if (!painterRunning || !painterWanted || drawnKey === wantedKey) return
     // A transition that still moves ends with this.
     if (painterReveals && !finishingTransition) return
+    // Ready for the moment the video ends.
+    if (suspended) {
+      painter.write("forget\nprepare " + displayedBackground + "\n")
+      return
+    }
     painterRequest += 1
     painterRequestKey = wantedKey
     painter.write("show " + painterRequest + " " + displayedBackground + "\n")
@@ -115,7 +134,7 @@ Item {
 
   // Whether the painter takes over the transition that was just set up.
   function painterTakesReveal() {
-    if (!painterRunning || !painterWanted || needsQt || drawnKey === "") return false
+    if (!painterRunning || !painterWanted || suspended || needsQt || drawnKey === "") return false
     painterRequest += 1
     painterRequestKey = ""
     painter.write("reveal " + painterRequest + " " + revealAnimation.duration + " " + incomingBackground + "\n")
@@ -259,7 +278,7 @@ Item {
 
     Image {
       required property var modelData
-      readonly property string path: root.painterWanted && !root.needsQt ? root.displayedBackground : ""
+      readonly property string path: root.painterWanted && !root.suspended && !root.needsQt ? root.displayedBackground : ""
       readonly property size size: root.lockStillSize(path, modelData)
 
       visible: false
@@ -407,7 +426,8 @@ Item {
 
     // Video frames are not fed through the image-only reveal stack. Switching
     // instantly also avoids decoding two full videos during a transition.
-    if (instant || !displayedBackground || isVideo(path) || isVideo(displayedBackground)) {
+    // Nor does anybody see one behind a video.
+    if (instant || suspended && !needsQt || !displayedBackground || isVideo(path) || isVideo(displayedBackground)) {
       oldBackground = ""
       incomingBackground = ""
       preparedBackground = ""
@@ -678,6 +698,9 @@ Item {
       var shown = currentBackground && !isVideo(currentBackground) ? currentBackground : incomingBackground
       finishingTransition = true
       displayedBackground = shown
+      // The next theme can have the same wallpaper, which changes nothing here,
+      // but the painter still shows the snapshot.
+      if (painterRequestKey !== wantedKey) paint()
     }
     revealProgress = 1
     // A base already holding the new background stays ready, so no
@@ -700,6 +723,7 @@ Item {
       required property var modelData
 
       screen: modelData
+      visible: !root.suspended
       anchors { top: true; bottom: true; left: true; right: true }
 
       color: "transparent"

@@ -296,6 +296,19 @@ impl State {
         }
     }
 
+    /// Fresh surfaces, which show nothing before they get a picture.
+    fn hide(&mut self, queue: &QueueHandle<State>) {
+        self.wanted = None;
+        self.reveal = None;
+        let names: Vec<u32> = self.screens.keys().copied().collect();
+        for name in names {
+            if let Some(surface) = self.screens.get_mut(&name).and_then(|screen| screen.surface.take()) {
+                surface.destroy();
+                self.add_surface(name, queue);
+            }
+        }
+    }
+
     fn overlay(&mut self, name: u32) -> Option<&mut Overlay> {
         self.screens.get_mut(&name)?.surface.as_mut()?.overlay.as_mut()
     }
@@ -310,6 +323,7 @@ impl State {
 
     fn draw(&mut self, connection: &Connection, queue: &QueueHandle<State>) -> Result<(), Error> {
         let Some(request) = &self.wanted else {
+            self.prepare();
             return Ok(());
         };
         let (id, path) = (request.id, request.path.clone());
@@ -840,6 +854,7 @@ pub fn run(mut socket: UnixStream) -> Result<(), Error> {
                         }
                     }
                     Line::Forget => state.prepared = None,
+                    Line::Hide => state.hide(&queue),
                 }
                 state.settle(&connection, &queue);
             }

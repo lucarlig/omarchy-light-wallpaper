@@ -14,6 +14,8 @@ pub enum Line {
     /// Have this picture ready, a request for it is about to come.
     Prepare(String),
     Forget,
+    /// Show nothing until the next request.
+    Hide,
 }
 
 /// The path is the rest of the line, spaces and all.
@@ -35,6 +37,7 @@ fn parse(line: &str) -> Option<Line> {
         }
         "prepare" => whole(rest).map(Line::Prepare),
         "forget" => Some(Line::Forget),
+        "hide" if rest.is_empty() => Some(Line::Hide),
         _ => None,
     }
 }
@@ -65,6 +68,7 @@ mod tests {
             }
             Line::Prepare(path) => format!("prepare {path}"),
             Line::Forget => "forget".into(),
+            Line::Hide => "hide".into(),
         }
     }
 
@@ -77,6 +81,7 @@ mod tests {
             ("reveal 8 99999999 /a", "8 /a 10000"),
             ("prepare /a b", "prepare /a b"),
             ("forget", "forget"),
+            ("hide", "hide"),
         ] {
             assert_eq!(parse(line).as_ref().map(told).as_deref(), Some(meaning), "{line}");
         }
