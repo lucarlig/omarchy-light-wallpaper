@@ -8,7 +8,7 @@
 //! reveal 8 840 /path/to/picture   the same, opening from the middle in 840 ms
 //! prepare /path/to/picture        have it ready, `reveal` or `show` comes soon
 //! forget                          it does not
-//! hide                            something else draws a video until the next `show`
+//! hide                            show only the frame until the next `show`, as at first
 //! frame 48 ff101315               a border of 48 units over it all, in this color
 //!
 //! started 8          the picture begins to show

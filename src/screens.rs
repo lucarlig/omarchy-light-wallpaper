@@ -162,7 +162,7 @@ struct Screen {
     /// Whole numbers only, rounded up.
     scale: u32,
     surface: Option<Surface>,
-    /// Clear, over the video that something else draws. It takes the clicks.
+    /// Clear, over what something else draws. It has the frame and takes the clicks.
     cover: Option<Surface>,
 }
 
@@ -216,7 +216,7 @@ pub struct State {
     good: Option<Request>,
     /// There is none, so the desktop is black.
     is_blank: bool,
-    /// Something else draws the wallpaper.
+    /// Something else draws the wallpaper, or nothing yet.
     is_hidden: bool,
     border: Border,
     reveal: Option<Reveal>,
@@ -871,7 +871,7 @@ pub fn run(mut socket: UnixStream) -> Result<(), Error> {
         wanted: None,
         good: None,
         is_blank: false,
-        is_hidden: false,
+        is_hidden: true,
         border: Border::default(),
         reveal: None,
         revealed: None,

@@ -66,10 +66,11 @@ omarchy restart shell
 
 ## How it works
 
-- `Background.qml` is Omarchy's wallpaper service. It loads the painter as a QML module
-  and tells it what to draw. There is no extra process.
+- `Background.qml` is Omarchy's wallpaper service, without its Qt windows. It loads the painter
+  as a QML module and tells it what to draw. There is no extra process.
 - The painter (`src/`) has its own connection to the compositor, and a surface behind the
-  windows on every screen. It decodes the picture (BMP, GIF, JPEG, PNG or WebP), scales it
+  windows on every screen. It draws everything that lies on the desktop: the picture, the
+  transitions and the frame of a theme that has one. It decodes the picture (BMP, GIF, JPEG, PNG or WebP), scales it
   to the screen and hands it over. Once the compositor has its copy, the pixels are gone.
 - `qt/` is the little C++ that Qt needs to load it.
 - For a transition, the new picture lies over the old one, clear at first. Every frame
@@ -78,10 +79,10 @@ omarchy restart shell
   quarter as wide and high as the screen, in the compositor's units, ready for it (0.5 MB
   here), so locking decodes nothing. Against the full picture, no pixel of the lock screen
   was more than 3 of 255 steps off, on six of Omarchy's wallpapers.
-- When the painter cannot read a picture, stops or does not answer, or when the module
-  does not load, Omarchy's own drawing takes over. After a stop the painter is started
-  again; after four in ten minutes it stays with Omarchy's own.
-- Video wallpapers are drawn by OWE, as before.
+- When the painter cannot read a picture, the one before stays. When it stops or does not
+  answer, the service starts it again.
+- Video wallpapers are drawn by OWE, as before. The painter puts something clear over them,
+  for the double-clicks and the frame.
 
 Omarchy updates its wallpaper service from time to time. This copy does not follow by
 itself.
