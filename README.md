@@ -23,10 +23,11 @@ with the wallpaper and the lock screen's service as all there is:
 |---|---|---|
 | Graphics memory after the start | 210 MB | 0 MB |
 | after some wallpaper switches | 428 to 500 MB | 0 MB |
-| Memory of the shell | 78 MB | 33 MB |
+| Memory of the shell | 78 MB | 38 MB |
 
 The compositor keeps one copy of the picture, about 30 MB for this screen. That is on
-top of the right column.
+top of the right column. Just after a switch, the memory of the shell can be about 65 MB for
+a few seconds.
 
 The numbers after a switch are that high because the graphics driver of these computers
 (mesa-aurora) does not get all of its memory back from the kernel. Other computers may
@@ -75,10 +76,8 @@ omarchy restart shell
 - `qt/` is the little C++ that Qt needs to load it.
 - For a transition, the new picture lies over the old one, clear at first. Every frame
   fills in only what the cut has opened since the last one.
-- The lock screen blurs the wallpaper until no detail is left. The service keeps a copy a
-  quarter as wide and high as the screen, in the compositor's units, ready for it (0.5 MB
-  here), so locking decodes nothing. Against the full picture, no pixel of the lock screen
-  was more than 3 of 255 steps off, on six of Omarchy's wallpapers.
+- The lock screen reads the picture itself. It shares one only with Omarchy's own wallpaper
+  service, not with a plugin. This takes 7 MB here, which the table includes.
 - When the painter cannot read a picture, the one before stays. When it stops or does not
   answer, the service starts it again.
 - Video wallpapers are drawn by OWE, as before. The painter puts something clear over them,

@@ -25,11 +25,9 @@ Item {
   // prepare can land after its transition. The path it names then must not be
   // decoded again.
   property string lastTransitionPath: ""
-  // Native pixel size and file signature per wallpaper path, for the lock
-  // screen's copy and to notice another picture at the same path.
-  property var nativeSizes: ({})
+  // File signature per wallpaper path, to notice another picture at the same path.
   property var seenPathSignatures: ({})
-  property var sizeQueue: []
+  property var signatureQueue: []
   property int backgroundVersion: 0
   property int reloadVersion: 0
   property int pendingThemeVersion: -1
@@ -217,75 +215,6 @@ Item {
     return Util.isVideoPath(path)
   }
 
-  function imageUrl(path) {
-    return Util.fileUrl(path)
-  }
-
-  // The lock screen blurs the wallpaper until no detail is left, so it needs only
-  // a small copy. This one stays decoded, and the lock finds it in Qt's cache.
-  Variants {
-    id: lockStills
-    model: Quickshell.screens
-
-    Image {
-      required property var modelData
-      readonly property string path: !root.suspended && !root.isVideo(root.displayedBackground) ? root.displayedBackground : ""
-      readonly property size size: root.lockStillSize(path, modelData)
-
-      visible: false
-      // The lock asks for the same address, which is what the cache goes by.
-      source: size.width > 0 ? root.imageUrl(path) + (root.reloadVersion ? "?v=" + root.reloadVersion : "") : ""
-      sourceSize: size
-      fillMode: Image.PreserveAspectCrop
-      asynchronous: true
-      cache: true
-    }
-  }
-
-  function lockStillSize(path, screen) {
-    var full = nativeSizes[path]
-    if (!path || !screen || full === undefined) return Qt.size(0, 0)
-    var width = Math.ceil(screen.width / 4)
-    var height = Math.ceil(screen.height / 4)
-    if (full.width > 0 && (full.width < width || full.height < height)) return Qt.size(full.width, full.height)
-    return Qt.size(width, height)
-  }
-
-  function lockStillFor(screen) {
-    for (var still of lockStills.instances) {
-      if (still.modelData === screen || still.modelData.name === screen.name) return still
-    }
-    return null
-  }
-
-  // Returns the pixmap cache descriptor of the copy that is kept for the lock
-  // screen once it is decoded, or null when another renderer (video), an
-  // in-flight transition or decode, a missing copy, or a newer on-disk file
-  // signature means the cache cannot satisfy the request yet.
-  function stillCacheEntry(screen, path, signature) {
-    if (!screen || !path || !signature || suspended || isVideo(path)) return null
-    if (displayedBackground !== path) return null
-    var meta = nativeSizes[path]
-    if (!meta || !meta.signature || meta.signature !== signature) return null
-    var still = lockStillFor(screen)
-    if (!still || still.status !== Image.Ready) return null
-    return { version: reloadVersion, width: still.size.width, height: still.size.height, ready: true }
-  }
-
-  // True while this screen's copy of path is being resolved, probed, or decoded.
-  // Lets the unlocked lock-service preload wait for it instead of firing a
-  // duplicate startup decode.
-  function stillPending(screen, path, signature) {
-    if (!screen || !path || suspended || isVideo(path)) return false
-    if (displayedBackground === "") return readlinkProc.running
-    if (displayedBackground !== path) return false
-    var meta = nativeSizes[path]
-    if (meta === undefined) return sizeProbe.running || sizeQueue.indexOf(path) !== -1
-    if (signature && meta.signature !== signature) return false
-    var still = lockStillFor(screen)
-    return !!still && still.status === Image.Loading
-  }
-
   function refreshBackground() {
     if (!readlinkProc.running) readlinkProc.running = true
   }
@@ -337,7 +266,7 @@ Item {
     preparedBackgroundTimer.stop()
     lastTransitionPath = path
     // The next theme, or its other mode, can have another picture at this path.
-    requestNativeSize(finalPath, true)
+    requestSignature(finalPath)
     currentBackground = finalPath
     backgroundVersion += 1
     failedBackground = ""
@@ -400,7 +329,6 @@ Item {
     // The next theme can have the same wallpaper, which changes nothing here,
     // but the painter still shows the snapshot.
     paint()
-    pruneNativeSizes()
   }
 
   function prepareBackground(path) {
@@ -411,31 +339,17 @@ Item {
     preparedBackgroundTimer.restart()
   }
 
-  function requestNativeSize(path, again) {
-    if (!path || String(path).charAt(0) !== "/" || isVideo(path) || (!again && nativeSizes[path] !== undefined) || sizeQueue.indexOf(path) !== -1) return
-    sizeQueue = sizeQueue.concat([path])
-    probeNextSize()
+  function requestSignature(path) {
+    if (!path || String(path).charAt(0) !== "/" || isVideo(path) || signatureQueue.indexOf(path) !== -1) return
+    signatureQueue = signatureQueue.concat([path])
+    readNextSignature()
   }
 
-  function probeNextSize() {
-    if (sizeProbe.running || sizeQueue.length === 0) return
-    sizeProbe.path = sizeQueue[0]
-    sizeProbe.command = [
-      "bash", "-c",
-      "dims=$(magick identify -ping -format '%w %h' -- \"$1\" 2>/dev/null) || dims=''; sig=$(stat -Lc '%y:%s:%i' -- \"$1\" 2>/dev/null) || sig=''; printf '%s\\n%s\\n' \"$dims\" \"$sig\"",
-      "_", sizeProbe.path
-    ]
-    sizeProbe.running = true
-  }
-
-  // Keep only the size of the wallpaper on screen, and of the one that comes.
-  function pruneNativeSizes() {
-    var kept = {}
-    var paths = [displayedBackground, currentBackground]
-    for (var i = 0; i < paths.length; i++) {
-      if (paths[i] && nativeSizes[paths[i]] !== undefined) kept[paths[i]] = nativeSizes[paths[i]]
-    }
-    nativeSizes = kept
+  function readNextSignature() {
+    if (signatureProc.running || signatureQueue.length === 0) return
+    signatureProc.path = signatureQueue[0]
+    signatureProc.command = ["stat", "-Lc", "%y:%s:%i", "--", signatureProc.path]
+    signatureProc.running = true
   }
 
   function openSelector() {
@@ -457,31 +371,18 @@ Item {
   }
 
   Process {
-    id: sizeProbe
+    id: signatureProc
     property string path: ""
-    stdout: StdioCollector { id: sizeProbeOut }
+    stdout: StdioCollector { id: signatureOut }
     onExited: function(exitCode) {
-      var lines = String(sizeProbeOut.text || "").split("\n")
-      var parts = String(lines[0] || "").trim().split(/\s+/)
-      var signature = String(lines[1] || "").trim()
-      var width = exitCode === 0 ? parseInt(parts[0], 10) : 0
-      var height = exitCode === 0 ? parseInt(parts[1], 10) : 0
-      var known = Object.assign({}, root.nativeSizes)
-      // An unreadable header records 0x0, which decodes at screen size.
-      var probedSig = exitCode === 0 ? signature : ""
-      if (probedSig && path.indexOf("/background-transitions/") === -1) {
-        var prevSig = root.seenPathSignatures[path]
-        if (prevSig !== undefined && prevSig !== probedSig) root.reloadVersion += 1
-        root.seenPathSignatures[path] = probedSig
+      var signature = exitCode === 0 ? String(signatureOut.text || "").trim() : ""
+      if (signature && path.indexOf("/background-transitions/") === -1) {
+        var seen = root.seenPathSignatures[path]
+        if (seen !== undefined && seen !== signature) root.reloadVersion += 1
+        root.seenPathSignatures[path] = signature
       }
-      known[path] = {
-        width: width > 0 ? width : 0,
-        height: height > 0 ? height : 0,
-        signature: probedSig
-      }
-      root.nativeSizes = known
-      root.sizeQueue = root.sizeQueue.filter(function(queued) { return queued !== sizeProbe.path })
-      root.probeNextSize()
+      root.signatureQueue = root.signatureQueue.filter(function(queued) { return queued !== signatureProc.path })
+      root.readNextSignature()
     }
   }
 
