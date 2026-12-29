@@ -1,6 +1,6 @@
 [package]
 name = "light-wallpaper"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 license = "MIT"
 description = "Draws a still wallpaper once and then keeps almost nothing in memory"
