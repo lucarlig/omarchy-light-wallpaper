@@ -26,8 +26,8 @@ with the wallpaper and the lock screen's service as all there is:
 | Memory of the shell | 78 MB | 38 MB |
 
 The compositor keeps one copy of the picture, about 30 MB for this screen. That is on
-top of the right column. Just after a switch, the memory of the shell can be about 65 MB for
-a few seconds.
+top of the right column. While it reads a large picture, the shell needs more, up to 216 MB
+here. It was back at 38 MB three seconds later.
 
 The numbers after a switch are that high because the graphics driver of these computers
 (mesa-aurora) does not get all of its memory back from the kernel. Other computers may
